@@ -175,7 +175,13 @@ def load_streamlit_vision_model():
     return processor, model
 
 
-def describe_image_with_streamlit_model(image_bytes: bytes) -> str:
+def describe_image_with_streamlit_model(
+    image_bytes: bytes,
+    question: str = "",
+    duration: str = "",
+    symptoms: list[str] | None = None,
+    other_context: str = "",
+) -> str:
     """Describe visible image content only; this general model is not medical."""
     import torch
 
@@ -184,13 +190,26 @@ def describe_image_with_streamlit_model(image_bytes: bytes) -> str:
         image = ImageOps.exif_transpose(opened).convert("RGB")
         image.thumbnail((512, 512))
 
+    user_details = []
+    if question.strip():
+        user_details.append(f"Frage zur sichtbaren Erscheinung: {question.strip()}")
+    if duration.strip():
+        user_details.append(f"Angegebener Verlauf: {duration.strip()}")
+    if symptoms:
+        user_details.append(f"Angegebene Begleitbeschwerden: {', '.join(symptoms)}")
+    if other_context.strip():
+        user_details.append(f"Weitere Angaben: {other_context.strip()}")
+
     prompt = (
-        "Describe only details that are visibly present in this image. "
-        "Do not infer a disease, cause, severity, or treatment. "
-        "If the image shows skin, mention only visible color, pattern, edge, or surface. "
-        "Do not reassure or diagnose. Answer in German in at most three short sentences. "
-        "If you cannot tell, say that the image is unclear."
+        "Beschreibe dieses Foto in einem kurzen, vollständigen deutschen Satz. "
+        "Nenne nur Formen, Farben und Oberflächen, die klar zu sehen sind. "
+        "Erfinde keine Bilddetails und antworte nicht nur mit Ja oder Nein. "
+        "Stelle keine Diagnose und leite aus den folgenden Angaben keine Ursache, "
+        "Schwere oder Behandlung ab. Nutze sie höchstens, um passende sichtbare "
+        "Details zu beschreiben."
     )
+    if user_details:
+        prompt += "\nAngaben der Person:\n" + "\n".join(user_details)
     messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt}]}]
     rendered_prompt = processor.apply_chat_template(messages, add_generation_prompt=True)
     inputs = processor(text=rendered_prompt, images=[image], return_tensors="pt")
@@ -198,8 +217,12 @@ def describe_image_with_streamlit_model(image_bytes: bytes) -> str:
         generated = model.generate(**inputs, max_new_tokens=112, do_sample=False)
     new_tokens = generated[0][inputs["input_ids"].shape[-1]:]
     description = processor.decode(new_tokens, skip_special_tokens=True).strip()
-    if not description:
-        raise RuntimeError("Das Bildmodell hat keine Beschreibung zurückgegeben.")
+    description = " ".join(description.split())
+    if len(description.split()) < 4:
+        description = (
+            "Das Bildmodell konnte dieses Foto nicht zuverlässig beschreiben. "
+            "Versuche es mit einem scharfen, gut beleuchteten Bild erneut."
+        )
     return (
         "### Was auf dem Bild erkennbar ist\n\n"
         f"{description}\n\n"
@@ -304,17 +327,26 @@ with tab_image:
     with left:
         if cloud_mode:
             st.info("Diese öffentliche Version nutzt SmolVLM-256M, ein kleines allgemeines Bildmodell. Es ist nicht medizinisch trainiert und erstellt keine Diagnose. Es wurde hauptsächlich mit englischen Texten trainiert; deutsche Beschreibungen können holprig sein. Beim ersten Bild wird das Modell geladen; das kann einige Minuten dauern.")
-            consent = st.checkbox("Ich bin einverstanden, dass mein Bild an den Streamlit-Cloud-Server übertragen und dort mit dem Bildmodell verarbeitet wird.")
+            consent = st.checkbox("Ich bin einverstanden, dass mein Bild und meine optionalen Angaben an den Streamlit-Cloud-Server übertragen und dort verarbeitet werden.")
             uploaded = st.file_uploader(
                 "Bild auswählen",
                 type=["png", "jpg", "jpeg", "webp"],
                 help="PNG, JPG oder WebP · maximal 12 MB",
                 disabled=not consent,
             )
-            st.caption("Die Cloud-Version berücksichtigt keine Angaben zu Dauer oder Begleitbeschwerden. Lade keine echten Gesundheitsbilder, Gesichter oder persönlichen Daten hoch.")
-            question = duration = other_context = ""
-            symptoms = []
-            severe_breathlessness_reported = False
+            question = st.text_area("Was möchtest du zur sichtbaren Bildstelle wissen?", placeholder="Zum Beispiel: Welche Farben oder Muster sind zu erkennen?", height=90, max_chars=800, disabled=not consent)
+            with st.expander("Verlauf und weitere Angaben ergänzen · optional"):
+                duration = st.text_input("Seit wann besteht die Veränderung?", placeholder="z. B. seit gestern oder seit zwei Wochen", max_chars=160, disabled=not consent)
+                symptoms = st.multiselect(
+                    "Welche Beschwerden treten zusätzlich auf?",
+                    ["Juckreiz", "Schmerz", "Brennen", "Schwellung", "Blutung", "Fieber", "Nässen", "Taubheit oder Kribbeln"],
+                    disabled=not consent,
+                )
+                other_context = st.text_area("Weitere Beobachtungen", placeholder="z. B. verändert sich die Stelle?", height=75, max_chars=500, disabled=not consent)
+            severe_breathlessness_reported = reports_severe_breathlessness(question, duration, " ".join(symptoms), other_context)
+            if severe_breathlessness_reported:
+                st.error("Du hast starke Atemnot angegeben. Bitte ruf sofort 112 an oder lass eine erwachsene Person den Notruf wählen. Warte nicht auf die KI.")
+            st.caption("Die Angaben helfen höchstens dabei, sichtbare Details zu beschreiben; sie ermöglichen keine medizinische Beurteilung. Nutze keine Namen oder anderen persönlichen Daten. Besprich echte Beschwerden mit einer erwachsenen Vertrauensperson und einer medizinischen Fachperson.")
         else:
             consent = st.checkbox("Ich bin einverstanden, dass mein Bild lokal an Ollama auf diesem PC übertragen wird.")
             uploaded = st.file_uploader(
@@ -370,7 +402,9 @@ with tab_image:
         with st.spinner(spinner_text):
             try:
                 if cloud_mode:
-                    st.session_state["image_analysis"] = describe_image_with_streamlit_model(image_bytes)
+                    st.session_state["image_analysis"] = describe_image_with_streamlit_model(
+                        image_bytes, question, duration, symptoms, other_context
+                    )
                 else:
                     st.session_state["image_analysis"] = analyse_image(image_bytes, question, duration, symptoms, other_context)
                 st.session_state["image_analysis_signature"] = analysis_signature
