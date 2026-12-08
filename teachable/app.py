@@ -77,6 +77,17 @@ def model_label(line: str) -> str:
     return line.strip()
 
 
+def explain_class(label: str) -> str:
+    normalized = label.casefold()
+    if "röt" in normalized:
+        return "Das Modell ordnet das Bild wegen rötlicher Bildbereiche dieser Klasse zu; wodurch diese Farbe entstanden ist, kann es nicht erkennen."
+    if "bläulich" in normalized or "dunkel" in normalized or "verfärbung" in normalized:
+        return "Das Modell ordnet das Bild wegen dunkler oder bläulicher Bildbereiche dieser Klasse zu; die Ursache kann es nicht bestimmen."
+    if "offene hautstelle" in normalized:
+        return "Das Modell ordnet das Bild dieser Klasse zu; ob tatsächlich eine offene Stelle vorliegt oder wodurch sie entstanden ist, kann es nicht feststellen."
+    return f"Das Modell ordnet das Bild der Klasse „{label}“ zu; das beschreibt ein gelerntes Bildmuster und bestimmt weder Ursache noch medizinische Bedeutung."
+
+
 @st.cache_resource(show_spinner=False)
 def load_model():
     if not (MODEL_PATH / "saved_model.pb").is_file() or not LABELS_PATH.is_file():
@@ -185,9 +196,10 @@ if result and result.get("image_id") == image_id:
     st.markdown('<div class="eyebrow">Ergebnis des Bildmodells</div>', unsafe_allow_html=True)
     if result["confidence"] < UNCERTAIN_BELOW:
         st.warning("Das Modell kann dieses Bild keiner Trainingsklasse klar zuordnen. Das Ergebnis ist unklar.")
+        st.caption("Die angezeigte Klasse ist nur ein unsicheres Bildmuster und keine medizinische Einschätzung.")
     else:
         st.markdown(
-            f'<div class="card"><div style="color:#71817c;font-size:13px">Zuordnung des Modells</div><h3 style="margin-bottom:5px">{html.escape(result["label"])}</h3><div style="color:#71817c">Modellwert: {result["confidence"]:.0%}</div></div>',
+            f'<div class="card"><div style="color:#71817c;font-size:13px">Zuordnung des Modells</div><h3 style="margin-bottom:5px">{html.escape(result["label"])}</h3><p style="color:#52645d;line-height:1.55">{html.escape(explain_class(result["label"]))}</p><div style="color:#71817c">Modellwert: {result["confidence"]:.0%}</div></div>',
             unsafe_allow_html=True,
         )
     st.caption("Der Modellwert ist keine medizinische Wahrscheinlichkeit. Das Ergebnis sagt nicht, ob etwas harmlos oder gefährlich ist. Bei Beschwerden oder Unsicherheit sprich mit einer erwachsenen Vertrauensperson und einer medizinischen Fachperson.")
