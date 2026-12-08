@@ -35,16 +35,16 @@ Die Orts- und Einrichtungsdaten kommen von Nominatim und Overpass/OpenStreetMap.
 
 ## Zweite Variante: Teachable-Machine-Demo
 
-Die getrennte Streamlit-App `app_teachable.py` zeigt die Bildklasse des trainierten Teachable-Machine-Modells. Sie ist eine Technik-Demo und keine medizinische Diagnose. Das TensorFlow-SavedModel samt `labels.txt` liegt in `models/teachable_machine/`.
+Die getrennte Streamlit-App `teachable/app.py` zeigt die Bildklasse des trainierten Teachable-Machine-Modells. Sie ist eine Technik-Demo und keine medizinische Diagnose. Das TensorFlow-SavedModel samt `labels.txt` liegt in `models/teachable_machine/`.
 
 Abhängigkeiten installieren und die zweite Variante starten:
 
 ```powershell
-python -m pip install -r requirements-teachable.txt
-streamlit run app_teachable.py
+python -m pip install -r teachable/requirements.txt
+streamlit run teachable/app.py
 ```
 
-Für die TensorFlow-Variante wird Python 3.12 benötigt. Auf diesem Windows-PC blockiert die Anwendungssteuerung derzeit die TensorFlow-Laufzeit-DLL; die erste Medora-Variante ist davon nicht betroffen.
+Für die TensorFlow-Variante wird Python 3.12 benötigt. Auf diesem Windows-PC blockiert die Anwendungssteuerung derzeit die TensorFlow-Laufzeit-DLL; die erste Medora-Variante ist davon nicht betroffen. In Streamlit Community Cloud liegt der Einstiegspunkt unter `teachable/app.py`; die passenden Pakete werden aus `teachable/requirements.txt` installiert.
 
 Ohne Modell-Dateien startet die App mit einer klaren Meldung und deaktivierter Klassifikation. Verwende keine Trainingsklassen, die Entwarnung wie „gesund“ oder „alles gut“ versprechen.
 

@@ -16,7 +16,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-MODEL_DIR = Path(__file__).parent / "models" / "teachable_machine"
+MODEL_DIR = Path(__file__).resolve().parent.parent / "models" / "teachable_machine"
 MODEL_PATH = MODEL_DIR / "model.savedmodel"
 LABELS_PATH = MODEL_DIR / "labels.txt"
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
@@ -148,14 +148,14 @@ with right:
         normalized_bytes = None
         image_id = None
         st.markdown(
-            '<div class="card"><div class="eyebrow">So funktioniert diese Variante</div><h3>Dein Modell bestimmt die Klassen.</h3><p style="color:#71817c;line-height:1.65">Trainiere ein Bildmodell in Teachable Machine und lege den Keras-Export in den angegebenen Modellordner. Die App zeigt nur die Modellzuordnung an.</p></div>',
+            '<div class="card"><div class="eyebrow">So funktioniert diese Variante</div><h3>Dein Modell bestimmt die Klassen.</h3><p style="color:#71817c;line-height:1.65">Das trainierte Teachable-Machine-Modell ordnet ein Bild einer seiner Trainingsklassen zu. Die App zeigt nur diese Modellzuordnung an.</p></div>',
             unsafe_allow_html=True,
         )
 
-model_ready = MODEL_PATH.is_file() and LABELS_PATH.is_file()
+model_ready = (MODEL_PATH / "saved_model.pb").is_file() and LABELS_PATH.is_file()
 if not model_ready:
     st.info("Das Modell fehlt noch. Die App ist vorbereitet; die Bildklassifikation wird aktiv, sobald du den Teachable-Machine-Export einfügst.")
-    st.code("models/teachable_machine/keras_model.h5\nmodels/teachable_machine/labels.txt", language="text")
+    st.code("models/teachable_machine/model.savedmodel/saved_model.pb\nmodels/teachable_machine/labels.txt", language="text")
 
 classify = st.button(
     "Bildklasse anzeigen",
@@ -176,7 +176,7 @@ if classify and normalized_bytes and image_id:
     except FileNotFoundError as error:
         st.error(str(error))
     except ImportError:
-        st.error("Die Zusatzpakete fehlen. Installiere die Abhängigkeiten aus requirements-teachable.txt.")
+        st.error("Die Zusatzpakete fehlen. Installiere die Abhängigkeiten aus teachable/requirements.txt.")
     except (OSError, RuntimeError, TypeError, ValueError) as error:
         st.error(f"Das Modell konnte das Bild nicht klassifizieren: {error}")
 
