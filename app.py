@@ -20,7 +20,8 @@ st.set_page_config(
 
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 MEDGEMMA_MODEL = "medgemma:4b"
-STREAMLIT_VISION_MODEL = "HuggingFaceTB/SmolVLM-256M-Instruct"
+STREAMLIT_VISION_MODEL = "Salesforce/blip-image-captioning-base"
+STREAMLIT_TRANSLATION_MODEL = "Helsinki-NLP/opus-mt-en-de"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 HEADERS = {
@@ -159,20 +160,26 @@ def analyse_image(image_bytes: bytes, question: str, duration: str, symptoms: li
 
 @st.cache_resource(show_spinner=False)
 def load_streamlit_vision_model():
-    """Load a compact general-purpose image captioner for the public Cloud app."""
+    """Load a standard image-captioning model for the public Cloud app."""
     import torch
-    from transformers import AutoModelForVision2Seq, AutoProcessor
+    from transformers import BlipForConditionalGeneration, BlipProcessor
 
     torch.set_num_threads(2)
-    processor = AutoProcessor.from_pretrained(STREAMLIT_VISION_MODEL)
-    model = AutoModelForVision2Seq.from_pretrained(
-        STREAMLIT_VISION_MODEL,
-        torch_dtype=torch.float32,
-        _attn_implementation="eager",
-    )
-    model.to("cpu")
+    processor = BlipProcessor.from_pretrained(STREAMLIT_VISION_MODEL)
+    model = BlipForConditionalGeneration.from_pretrained(STREAMLIT_VISION_MODEL)
     model.eval()
     return processor, model
+
+
+@st.cache_resource(show_spinner=False)
+def load_caption_translator():
+    """Load a small English-to-German translator for BLIP captions."""
+    from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(STREAMLIT_TRANSLATION_MODEL)
+    model = AutoModelForSeq2SeqLM.from_pretrained(STREAMLIT_TRANSLATION_MODEL)
+    model.eval()
+    return tokenizer, model
 
 
 def describe_image_with_streamlit_model(
@@ -182,7 +189,7 @@ def describe_image_with_streamlit_model(
     symptoms: list[str] | None = None,
     other_context: str = "",
 ) -> str:
-    """Describe visible image content only; this general model is not medical."""
+    """Caption a photo, translate the caption, and keep user notes distinct."""
     import torch
 
     processor, model = load_streamlit_vision_model()
@@ -190,42 +197,38 @@ def describe_image_with_streamlit_model(
         image = ImageOps.exif_transpose(opened).convert("RGB")
         image.thumbnail((512, 512))
 
+    inputs = processor(image, "a close-up photo showing", return_tensors="pt")
+    with torch.inference_mode():
+        generated = model.generate(**inputs, max_new_tokens=48, num_beams=3)
+    english_caption = processor.decode(generated[0], skip_special_tokens=True).strip()
+    if not english_caption:
+        description = "Das Bildmodell konnte dieses Foto nicht zuverlässig beschreiben. Bitte versuche es mit einem scharfen, gut beleuchteten Bild erneut."
+    elif len(english_caption.split()) < 4:
+        description = "Das Bildmodell konnte dieses Foto nicht zuverlässig beschreiben. Bitte versuche es mit einem scharfen, gut beleuchteten Bild erneut."
+    else:
+        translator_tokenizer, translator = load_caption_translator()
+        translation_inputs = translator_tokenizer(english_caption, return_tensors="pt", truncation=True)
+        with torch.inference_mode():
+            translated = translator.generate(**translation_inputs, max_new_tokens=64, num_beams=2)
+        description = translator_tokenizer.decode(translated[0], skip_special_tokens=True).strip()
+        if len(description.split()) < 4:
+            description = "Das Bildmodell konnte dieses Foto nicht zuverlässig beschreiben. Bitte versuche es mit einem scharfen, gut beleuchteten Bild erneut."
+
     user_details = []
     if question.strip():
-        user_details.append(f"Frage zur sichtbaren Erscheinung: {question.strip()}")
+        user_details.append(f"Deine Notiz: {question.strip()}")
     if duration.strip():
-        user_details.append(f"Angegebener Verlauf: {duration.strip()}")
+        user_details.append(f"Dauer: {duration.strip()}")
     if symptoms:
-        user_details.append(f"Angegebene Begleitbeschwerden: {', '.join(symptoms)}")
+        user_details.append(f"Begleitbeschwerden: {', '.join(symptoms)}")
     if other_context.strip():
-        user_details.append(f"Weitere Angaben: {other_context.strip()}")
-
-    prompt = (
-        "Beschreibe dieses Foto in einem kurzen, vollständigen deutschen Satz. "
-        "Nenne nur Formen, Farben und Oberflächen, die klar zu sehen sind. "
-        "Erfinde keine Bilddetails und antworte nicht nur mit Ja oder Nein. "
-        "Stelle keine Diagnose und leite aus den folgenden Angaben keine Ursache, "
-        "Schwere oder Behandlung ab. Nutze sie höchstens, um passende sichtbare "
-        "Details zu beschreiben."
-    )
-    if user_details:
-        prompt += "\nAngaben der Person:\n" + "\n".join(user_details)
-    messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt}]}]
-    rendered_prompt = processor.apply_chat_template(messages, add_generation_prompt=True)
-    inputs = processor(text=rendered_prompt, images=[image], return_tensors="pt")
-    with torch.inference_mode():
-        generated = model.generate(**inputs, max_new_tokens=112, do_sample=False)
-    new_tokens = generated[0][inputs["input_ids"].shape[-1]:]
-    description = processor.decode(new_tokens, skip_special_tokens=True).strip()
-    description = " ".join(description.split())
-    if len(description.split()) < 4:
-        description = (
-            "Das Bildmodell konnte dieses Foto nicht zuverlässig beschreiben. "
-            "Versuche es mit einem scharfen, gut beleuchteten Bild erneut."
-        )
+        user_details.append(f"Weitere Beobachtungen: {other_context.strip()}")
+    notes = "\n".join(f"- {detail}" for detail in user_details)
+    notes_section = f"\n\n### Deine zusätzlichen Angaben\n\n{notes}\n\nDiese Angaben stammen von dir und wurden vom Bildmodell nicht ausgewertet." if notes else ""
     return (
         "### Was auf dem Bild erkennbar ist\n\n"
         f"{description}\n\n"
+        f"{notes_section}\n\n"
         "### Nächster sinnvoller Schritt\n\n"
         "Diese allgemeine automatische Bildbeschreibung kann sich irren. Sie stellt keine medizinische Einschätzung dar. "
         "Bei Beschwerden besprich sie mit einer erwachsenen Vertrauensperson und einer medizinischen Fachperson."
@@ -326,7 +329,7 @@ with tab_image:
     cloud_mode = is_streamlit_cloud()
     with left:
         if cloud_mode:
-            st.info("Diese öffentliche Version nutzt SmolVLM-256M, ein kleines allgemeines Bildmodell. Es ist nicht medizinisch trainiert und erstellt keine Diagnose. Es wurde hauptsächlich mit englischen Texten trainiert; deutsche Beschreibungen können holprig sein. Beim ersten Bild wird das Modell geladen; das kann einige Minuten dauern.")
+            st.info("Diese öffentliche Version beschreibt Bilder mit BLIP und übersetzt die Bildbeschreibung anschließend ins Deutsche. Beide Modelle sind allgemeine Sprachmodelle, nicht medizinisch trainiert, und stellen keine Diagnose. Deine optionalen Angaben erscheinen getrennt von der Bildbeschreibung und werden vom Bildmodell nicht ausgewertet. Beim ersten Bild werden die Modelle geladen; das kann einige Minuten dauern.")
             consent = st.checkbox("Ich bin einverstanden, dass mein Bild und meine optionalen Angaben an den Streamlit-Cloud-Server übertragen und dort verarbeitet werden.")
             uploaded = st.file_uploader(
                 "Bild auswählen",
@@ -334,7 +337,7 @@ with tab_image:
                 help="PNG, JPG oder WebP · maximal 12 MB",
                 disabled=not consent,
             )
-            question = st.text_area("Was möchtest du zur sichtbaren Bildstelle wissen?", placeholder="Zum Beispiel: Welche Farben oder Muster sind zu erkennen?", height=90, max_chars=800, disabled=not consent)
+            question = st.text_area("Was möchtest du als Notiz festhalten?", placeholder="Zum Beispiel: Welche Frage möchtest du später stellen?", height=90, max_chars=800, disabled=not consent)
             with st.expander("Verlauf und weitere Angaben ergänzen · optional"):
                 duration = st.text_input("Seit wann besteht die Veränderung?", placeholder="z. B. seit gestern oder seit zwei Wochen", max_chars=160, disabled=not consent)
                 symptoms = st.multiselect(
@@ -346,7 +349,7 @@ with tab_image:
             severe_breathlessness_reported = reports_severe_breathlessness(question, duration, " ".join(symptoms), other_context)
             if severe_breathlessness_reported:
                 st.error("Du hast starke Atemnot angegeben. Bitte ruf sofort 112 an oder lass eine erwachsene Person den Notruf wählen. Warte nicht auf die KI.")
-            st.caption("Die Angaben helfen höchstens dabei, sichtbare Details zu beschreiben; sie ermöglichen keine medizinische Beurteilung. Nutze keine Namen oder anderen persönlichen Daten. Besprich echte Beschwerden mit einer erwachsenen Vertrauensperson und einer medizinischen Fachperson.")
+            st.caption("Deine Angaben werden separat neben der Bildbeschreibung angezeigt, aber nicht vom Bildmodell ausgewertet. Nutze keine Namen oder anderen persönlichen Daten. Besprich echte Beschwerden mit einer erwachsenen Vertrauensperson und einer medizinischen Fachperson.")
         else:
             consent = st.checkbox("Ich bin einverstanden, dass mein Bild lokal an Ollama auf diesem PC übertragen wird.")
             uploaded = st.file_uploader(
@@ -398,7 +401,7 @@ with tab_image:
     elif analyse and image_bytes:
         st.session_state.pop("image_analysis", None)
         st.session_state.pop("image_error", None)
-        spinner_text = "Lade das kompakte Bildmodell und beschreibe das Bild …" if cloud_mode else "Die KI erstellt eine vorsichtige Bildbeschreibung …"
+        spinner_text = "Lade Bild- und Übersetzungsmodell …" if cloud_mode else "Die KI erstellt eine vorsichtige Bildbeschreibung …"
         with st.spinner(spinner_text):
             try:
                 if cloud_mode:
@@ -413,7 +416,7 @@ with tab_image:
                 st.session_state["image_error_signature"] = analysis_signature
             except requests.RequestException:
                 if cloud_mode:
-                    st.session_state["image_error"] = "Das kleine Cloud-Bildmodell konnte nicht heruntergeladen werden. Bitte versuche es später erneut."
+                    st.session_state["image_error"] = "Ein Cloud-Modell konnte nicht heruntergeladen werden. Bitte versuche es später erneut."
                 else:
                     st.session_state["image_error"] = "Der lokale MedGemma-Dienst antwortet nicht. Prüfe, ob Ollama läuft; das Modell kann beim ersten Start einige Minuten zum Laden brauchen."
                 st.session_state["image_error_signature"] = analysis_signature
@@ -422,7 +425,7 @@ with tab_image:
                 st.session_state["image_error_signature"] = analysis_signature
             except Exception:
                 if cloud_mode:
-                    st.session_state["image_error"] = "Das kleine Cloud-Bildmodell konnte nicht geladen oder ausgeführt werden. Bitte versuche es später erneut."
+                    st.session_state["image_error"] = "Das Bild- oder Übersetzungsmodell konnte nicht geladen oder ausgeführt werden. Bitte versuche es später erneut."
                 else:
                     st.session_state["image_error"] = "Die Bildanalyse ist fehlgeschlagen. Bitte versuche es erneut."
                 st.session_state["image_error_signature"] = analysis_signature
