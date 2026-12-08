@@ -4,6 +4,7 @@ import html
 import math
 import re
 from io import BytesIO
+from urllib.parse import urlparse
 
 import requests
 import streamlit as st
@@ -27,6 +28,15 @@ HEADERS = {
 }
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
+
+
+def is_streamlit_cloud() -> bool:
+    """Return whether the current browser is using a Streamlit Community Cloud URL."""
+    try:
+        hostname = urlparse(st.context.url).hostname or ""
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return False
+    return hostname == "streamlit.app" or hostname.endswith(".streamlit.app")
 
 
 st.markdown(
@@ -238,22 +248,32 @@ with tab_image:
     st.markdown('<div class="section-label">01 · Bildbeschreibung</div>', unsafe_allow_html=True)
     left, right = st.columns([1.05, 0.95], gap="large")
     with left:
-        uploaded = st.file_uploader("Bild auswählen", type=["png", "jpg", "jpeg", "webp"], help="PNG, JPG oder WebP · maximal 12 MB")
-        question = st.text_area("Was möchtest du wissen?", placeholder="Zum Beispiel: Was fällt dir an der sichtbaren Stelle auf?", height=90, max_chars=800)
-        with st.expander("Beschwerden und Verlauf ergänzen · optional"):
-            duration = st.text_input("Seit wann besteht die Veränderung?", placeholder="z. B. seit gestern oder seit zwei Wochen", max_chars=160)
-            symptoms = st.multiselect(
-                "Welche Beschwerden treten zusätzlich auf?",
-                ["Juckreiz", "Schmerz", "Brennen", "Schwellung", "Blutung", "Fieber", "Nässen", "Taubheit oder Kribbeln"],
-            )
-            other_context = st.text_area("Weitere Beobachtungen", placeholder="z. B. verändert sich die Stelle?", height=75, max_chars=500)
-        severe_breathlessness_reported = reports_severe_breathlessness(question, duration, " ".join(symptoms), other_context)
-        if severe_breathlessness_reported:
-            st.error("Du hast starke Atemnot angegeben. Bitte ruf sofort 112 an oder lass eine erwachsene Person den Notruf wählen. Warte nicht auf die KI.")
-        consent = st.checkbox("Ich bin einverstanden, dass mein Bild zur Analyse an den Medora-App-Server übertragen wird.")
-        analyse = st.button("Bild beschreiben lassen", width="stretch", disabled=not uploaded or not consent)
-        if uploaded:
-            st.markdown('<div class="privacy-note"><strong>Was beim Hochladen passiert:</strong> Das Bild wird über die Internetverbindung an den Medora-App-Server auf dem Host-PC übertragen und dort mit MedGemma verarbeitet. Lade keine Bilder mit Namen, Gesichtern oder anderen persönlichen Daten hoch.</div>', unsafe_allow_html=True)
+        if is_streamlit_cloud():
+            st.info("Die MedGemma-Bildanalyse ist in dieser öffentlichen Cloud-Version nicht verbunden: Ollama läuft auf deinem PC, während 127.0.0.1 hier den Streamlit-Cloud-Server meint. Starte die App lokal auf dem PC, um MedGemma zu nutzen.")
+            st.link_button("Zur zweiten Bilddemo", "https://medora-teachable.streamlit.app/", width="stretch")
+            uploaded = None
+            question = duration = other_context = ""
+            symptoms = []
+            severe_breathlessness_reported = False
+            consent = False
+            analyse = False
+        else:
+            uploaded = st.file_uploader("Bild auswählen", type=["png", "jpg", "jpeg", "webp"], help="PNG, JPG oder WebP · maximal 12 MB")
+            question = st.text_area("Was möchtest du wissen?", placeholder="Zum Beispiel: Was fällt dir an der sichtbaren Stelle auf?", height=90, max_chars=800)
+            with st.expander("Beschwerden und Verlauf ergänzen · optional"):
+                duration = st.text_input("Seit wann besteht die Veränderung?", placeholder="z. B. seit gestern oder seit zwei Wochen", max_chars=160)
+                symptoms = st.multiselect(
+                    "Welche Beschwerden treten zusätzlich auf?",
+                    ["Juckreiz", "Schmerz", "Brennen", "Schwellung", "Blutung", "Fieber", "Nässen", "Taubheit oder Kribbeln"],
+                )
+                other_context = st.text_area("Weitere Beobachtungen", placeholder="z. B. verändert sich die Stelle?", height=75, max_chars=500)
+            severe_breathlessness_reported = reports_severe_breathlessness(question, duration, " ".join(symptoms), other_context)
+            if severe_breathlessness_reported:
+                st.error("Du hast starke Atemnot angegeben. Bitte ruf sofort 112 an oder lass eine erwachsene Person den Notruf wählen. Warte nicht auf die KI.")
+            consent = st.checkbox("Ich bin einverstanden, dass mein Bild zur Analyse an den Medora-App-Server übertragen wird.")
+            analyse = st.button("Bild beschreiben lassen", width="stretch", disabled=not uploaded or not consent)
+            if uploaded:
+                st.markdown('<div class="privacy-note"><strong>Was beim Hochladen passiert:</strong> Das Bild wird über die Internetverbindung an den Medora-App-Server auf dem Host-PC übertragen und dort mit MedGemma verarbeitet. Lade keine Bilder mit Namen, Gesichtern oder anderen persönlichen Daten hoch.</div>', unsafe_allow_html=True)
     with right:
         if uploaded:
             try:
