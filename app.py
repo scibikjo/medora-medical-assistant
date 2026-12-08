@@ -391,7 +391,8 @@ with tab_image:
             st.markdown('<div class="card"><div class="eyebrow">Gut zu wissen</div><h3>Ein Foto ist nur ein Ausschnitt.</h3><p style="color:#71817c;line-height:1.65">Licht, Kamerawinkel und fehlender Maßstab können die Einschätzung stark verändern. Symptome, Verlauf und eine Untersuchung sind oft entscheidend.</p></div>', unsafe_allow_html=True)
     analysis_signature = None
     if image_bytes:
-        signature_text = "\0".join([image_id, question, duration, " ".join(symptoms), other_context])
+        active_models = [STREAMLIT_VISION_MODEL, STREAMLIT_TRANSLATION_MODEL] if cloud_mode else [MEDGEMMA_MODEL]
+        signature_text = "\0".join([image_id, question, duration, " ".join(symptoms), other_context, *active_models])
         analysis_signature = hashlib.sha256(signature_text.encode("utf-8")).hexdigest()
     if analyse and image_bytes and severe_breathlessness_reported:
         st.session_state.pop("image_analysis", None)
