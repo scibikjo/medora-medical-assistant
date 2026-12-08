@@ -20,6 +20,7 @@ st.set_page_config(
 
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 MEDGEMMA_MODEL = "medgemma:4b"
+STREAMLIT_VISION_MODEL = "HuggingFaceTB/SmolVLM-256M-Instruct"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 HEADERS = {
@@ -156,6 +157,58 @@ def analyse_image(image_bytes: bytes, question: str, duration: str, symptoms: li
     return text
 
 
+@st.cache_resource(show_spinner=False)
+def load_streamlit_vision_model():
+    """Load a compact general-purpose image captioner for the public Cloud app."""
+    import torch
+    from transformers import AutoModelForVision2Seq, AutoProcessor
+
+    torch.set_num_threads(2)
+    processor = AutoProcessor.from_pretrained(STREAMLIT_VISION_MODEL)
+    model = AutoModelForVision2Seq.from_pretrained(
+        STREAMLIT_VISION_MODEL,
+        torch_dtype=torch.float32,
+        _attn_implementation="eager",
+    )
+    model.to("cpu")
+    model.eval()
+    return processor, model
+
+
+def describe_image_with_streamlit_model(image_bytes: bytes) -> str:
+    """Describe visible image content only; this general model is not medical."""
+    import torch
+
+    processor, model = load_streamlit_vision_model()
+    with Image.open(BytesIO(image_bytes)) as opened:
+        image = ImageOps.exif_transpose(opened).convert("RGB")
+        image.thumbnail((512, 512))
+
+    prompt = (
+        "Describe only details that are visibly present in this image. "
+        "Do not infer a disease, cause, severity, or treatment. "
+        "If the image shows skin, mention only visible color, pattern, edge, or surface. "
+        "Do not reassure or diagnose. Answer in German in at most three short sentences. "
+        "If you cannot tell, say that the image is unclear."
+    )
+    messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt}]}]
+    rendered_prompt = processor.apply_chat_template(messages, add_generation_prompt=True)
+    inputs = processor(text=rendered_prompt, images=[image], return_tensors="pt")
+    with torch.inference_mode():
+        generated = model.generate(**inputs, max_new_tokens=112, do_sample=False)
+    new_tokens = generated[0][inputs["input_ids"].shape[-1]:]
+    description = processor.decode(new_tokens, skip_special_tokens=True).strip()
+    if not description:
+        raise RuntimeError("Das Bildmodell hat keine Beschreibung zurückgegeben.")
+    return (
+        "### Was auf dem Bild erkennbar ist\n\n"
+        f"{description}\n\n"
+        "### Nächster sinnvoller Schritt\n\n"
+        "Diese allgemeine automatische Bildbeschreibung kann sich irren. Sie stellt keine medizinische Einschätzung dar. "
+        "Bei Beschwerden besprich sie mit einer erwachsenen Vertrauensperson und einer medizinischen Fachperson."
+    )
+
+
 def reports_severe_breathlessness(*values: str) -> bool:
     """Catch explicit severe breathing distress so a slow model cannot delay help."""
     text = " ".join(str(value or "") for value in values).lower()
@@ -247,18 +300,29 @@ tab_image, tab_places = st.tabs(["Bild vorsichtig einordnen", "Versorgung in der
 with tab_image:
     st.markdown('<div class="section-label">01 · Bildbeschreibung</div>', unsafe_allow_html=True)
     left, right = st.columns([1.05, 0.95], gap="large")
+    cloud_mode = is_streamlit_cloud()
     with left:
-        if is_streamlit_cloud():
-            st.info("Die MedGemma-Bildanalyse ist in dieser öffentlichen Cloud-Version nicht verbunden: Ollama läuft auf deinem PC, während 127.0.0.1 hier den Streamlit-Cloud-Server meint. Starte die App lokal auf dem PC, um MedGemma zu nutzen.")
-            st.link_button("Zur zweiten Bilddemo", "https://medora-teachable.streamlit.app/", width="stretch")
-            uploaded = None
+        if cloud_mode:
+            st.info("Diese öffentliche Version nutzt SmolVLM-256M, ein kleines allgemeines Bildmodell. Es ist nicht medizinisch trainiert und erstellt keine Diagnose. Es wurde hauptsächlich mit englischen Texten trainiert; deutsche Beschreibungen können holprig sein. Beim ersten Bild wird das Modell geladen; das kann einige Minuten dauern.")
+            consent = st.checkbox("Ich bin einverstanden, dass mein Bild an den Streamlit-Cloud-Server übertragen und dort mit dem Bildmodell verarbeitet wird.")
+            uploaded = st.file_uploader(
+                "Bild auswählen",
+                type=["png", "jpg", "jpeg", "webp"],
+                help="PNG, JPG oder WebP · maximal 12 MB",
+                disabled=not consent,
+            )
+            st.caption("Die Cloud-Version berücksichtigt keine Angaben zu Dauer oder Begleitbeschwerden. Lade keine echten Gesundheitsbilder, Gesichter oder persönlichen Daten hoch.")
             question = duration = other_context = ""
             symptoms = []
             severe_breathlessness_reported = False
-            consent = False
-            analyse = False
         else:
-            uploaded = st.file_uploader("Bild auswählen", type=["png", "jpg", "jpeg", "webp"], help="PNG, JPG oder WebP · maximal 12 MB")
+            consent = st.checkbox("Ich bin einverstanden, dass mein Bild lokal an Ollama auf diesem PC übertragen wird.")
+            uploaded = st.file_uploader(
+                "Bild auswählen",
+                type=["png", "jpg", "jpeg", "webp"],
+                help="PNG, JPG oder WebP · maximal 12 MB",
+                disabled=not consent,
+            )
             question = st.text_area("Was möchtest du wissen?", placeholder="Zum Beispiel: Was fällt dir an der sichtbaren Stelle auf?", height=90, max_chars=800)
             with st.expander("Beschwerden und Verlauf ergänzen · optional"):
                 duration = st.text_input("Seit wann besteht die Veränderung?", placeholder="z. B. seit gestern oder seit zwei Wochen", max_chars=160)
@@ -270,10 +334,9 @@ with tab_image:
             severe_breathlessness_reported = reports_severe_breathlessness(question, duration, " ".join(symptoms), other_context)
             if severe_breathlessness_reported:
                 st.error("Du hast starke Atemnot angegeben. Bitte ruf sofort 112 an oder lass eine erwachsene Person den Notruf wählen. Warte nicht auf die KI.")
-            consent = st.checkbox("Ich bin einverstanden, dass mein Bild zur Analyse an den Medora-App-Server übertragen wird.")
-            analyse = st.button("Bild beschreiben lassen", width="stretch", disabled=not uploaded or not consent)
             if uploaded:
-                st.markdown('<div class="privacy-note"><strong>Was beim Hochladen passiert:</strong> Das Bild wird über die Internetverbindung an den Medora-App-Server auf dem Host-PC übertragen und dort mit MedGemma verarbeitet. Lade keine Bilder mit Namen, Gesichtern oder anderen persönlichen Daten hoch.</div>', unsafe_allow_html=True)
+                st.markdown('<div class="privacy-note"><strong>Was beim Hochladen passiert:</strong> Das Bild bleibt auf diesem PC und wird mit dem lokalen MedGemma-Modell beschrieben.</div>', unsafe_allow_html=True)
+        analyse = st.button("Bild beschreiben lassen", width="stretch", disabled=not uploaded or not consent)
     with right:
         if uploaded:
             try:
@@ -303,18 +366,31 @@ with tab_image:
     elif analyse and image_bytes:
         st.session_state.pop("image_analysis", None)
         st.session_state.pop("image_error", None)
-        with st.spinner("Die KI erstellt eine vorsichtige Bildbeschreibung …"):
+        spinner_text = "Lade das kompakte Bildmodell und beschreibe das Bild …" if cloud_mode else "Die KI erstellt eine vorsichtige Bildbeschreibung …"
+        with st.spinner(spinner_text):
             try:
-                st.session_state["image_analysis"] = analyse_image(image_bytes, question, duration, symptoms, other_context)
+                if cloud_mode:
+                    st.session_state["image_analysis"] = describe_image_with_streamlit_model(image_bytes)
+                else:
+                    st.session_state["image_analysis"] = analyse_image(image_bytes, question, duration, symptoms, other_context)
                 st.session_state["image_analysis_signature"] = analysis_signature
             except requests.Timeout:
                 st.session_state["image_error"] = "Der KI-Dienst hat nicht rechtzeitig geantwortet. Bitte versuche es später erneut."
                 st.session_state["image_error_signature"] = analysis_signature
             except requests.RequestException:
-                st.session_state["image_error"] = "Der lokale MedGemma-Dienst antwortet nicht. Prüfe, ob Ollama läuft; das Modell kann beim ersten Start einige Minuten zum Laden brauchen."
+                if cloud_mode:
+                    st.session_state["image_error"] = "Das kleine Cloud-Bildmodell konnte nicht heruntergeladen werden. Bitte versuche es später erneut."
+                else:
+                    st.session_state["image_error"] = "Der lokale MedGemma-Dienst antwortet nicht. Prüfe, ob Ollama läuft; das Modell kann beim ersten Start einige Minuten zum Laden brauchen."
                 st.session_state["image_error_signature"] = analysis_signature
             except RuntimeError as error:
                 st.session_state["image_error"] = str(error)
+                st.session_state["image_error_signature"] = analysis_signature
+            except Exception:
+                if cloud_mode:
+                    st.session_state["image_error"] = "Das kleine Cloud-Bildmodell konnte nicht geladen oder ausgeführt werden. Bitte versuche es später erneut."
+                else:
+                    st.session_state["image_error"] = "Die Bildanalyse ist fehlgeschlagen. Bitte versuche es erneut."
                 st.session_state["image_error_signature"] = analysis_signature
     if st.session_state.get("image_error") and st.session_state.get("image_error_signature") == analysis_signature:
         st.error(st.session_state["image_error"])

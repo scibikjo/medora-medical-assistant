@@ -149,7 +149,7 @@ class AppUiTests(unittest.TestCase):
         app_path = Path(__file__).resolve().parents[1] / "app.py"
         page = AppTest.from_file(str(app_path), default_timeout=10).run()
         self.assertFalse(page.exception)
-        self.assertIn("App-Server übertragen", page.checkbox[0].label)
+        self.assertIn("lokal an Ollama", page.checkbox[0].label)
         page.text_area[0].set_value("Ich habe starke Atemnot")
         page.run()
         self.assertTrue(any("112" in str(item.value) for item in page.error))
