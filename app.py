@@ -251,7 +251,7 @@ with tab_image:
         if severe_breathlessness_reported:
             st.error("Du hast starke Atemnot angegeben. Bitte ruf sofort 112 an oder lass eine erwachsene Person den Notruf wählen. Warte nicht auf die KI.")
         consent = st.checkbox("Ich bin einverstanden, dass mein Bild zur Analyse an den Medora-App-Server übertragen wird.")
-        analyse = st.button("Bild beschreiben lassen", use_container_width=True, disabled=not uploaded or not consent)
+        analyse = st.button("Bild beschreiben lassen", width="stretch", disabled=not uploaded or not consent)
         if uploaded:
             st.markdown('<div class="privacy-note"><strong>Was beim Hochladen passiert:</strong> Das Bild wird über die Internetverbindung an den Medora-App-Server auf dem Host-PC übertragen und dort mit MedGemma verarbeitet. Lade keine Bilder mit Namen, Gesichtern oder anderen persönlichen Daten hoch.</div>', unsafe_allow_html=True)
     with right:
@@ -264,7 +264,7 @@ with tab_image:
                     st.session_state.pop("image_error", None)
                     st.session_state["last_image_id"] = image_id
                 image, image_bytes = prepare_image(original_bytes)
-                st.image(image, caption="Vorschau des ausgewählten Bildes", use_container_width=True)
+                st.image(image, caption="Vorschau des ausgewählten Bildes", width="stretch")
             except ValueError as error:
                 st.error(str(error))
                 image_bytes = None
@@ -312,7 +312,7 @@ with tab_places:
         place = st.text_input("Ort für die Suche", placeholder="z. B. Lübeck oder 10115 Berlin", max_chars=120)
         st.caption("Dein Suchbegriff wird an OpenStreetMap gesendet. Eine Stadt oder Postleitzahl reicht meist.")
     with button_col:
-        search = st.button("Anlaufstellen suchen", use_container_width=True)
+        search = st.button("Anlaufstellen suchen", width="stretch")
     if search:
         if not place.strip():
             st.warning("Gib bitte einen Ort ein.")
